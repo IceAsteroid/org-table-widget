@@ -17,6 +17,10 @@
 
 ### Fixes
 
+- Keep a table's source indentation. A table indented with spaces or tabs,
+  such as one inside a list item, used to render flush with the left edge of
+  the window; the widget is now inset by that whitespace. It still combines
+  with `org-indent-mode` line prefixes.
 - Line rows up under `visual-wrap-prefix-mode` on Emacs 31. The mode gives a
   row's fill prefix, such as `| *` before an emphasized first cell, a
   `min-width` display spec. The cell kept it and measured wider than it is

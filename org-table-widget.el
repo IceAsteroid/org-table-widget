@@ -250,21 +250,45 @@ the `fixed-pitch' font changes."
                         cached)))))
          ,@body))))
 
+(defun org-table-widget--prefix-string (beg property)
+  "Return the effective prefix PROPERTY at BEG as a measurable string, or nil."
+  (when-let* ((prefix (or (get-text-property beg property)
+                          (symbol-value property))))
+    (if (stringp prefix)
+        prefix
+      (propertize " " 'display prefix))))
+
+(defun org-table-widget--prefix-property-width (beg property window)
+  "Return the pixel width of effective prefix PROPERTY at BEG in WINDOW."
+  (with-current-buffer (window-buffer window)
+    (if-let* ((prefix (org-table-widget--prefix-string beg property)))
+        (org-table-widget--measure-string prefix window)
+      0)))
+
 (defun org-table-widget--prefix-width (beg window)
   "Return the wider effective line or wrap prefix at BEG in WINDOW, in pixels."
-  (with-current-buffer (window-buffer window)
-    (apply #'max
-           (mapcar
-            (lambda (property)
-              (let ((prefix (or (get-text-property beg property)
-                                (symbol-value property))))
-                (if prefix
-                    (org-table-widget--measure-string
-                     (if (stringp prefix) prefix
-                       (propertize " " 'display prefix))
-                     window)
-                  0)))
-            '(line-prefix wrap-prefix)))))
+  (max (org-table-widget--prefix-property-width beg 'line-prefix window)
+       (org-table-widget--prefix-property-width beg 'wrap-prefix window)))
+
+(defun org-table-widget--indent-pixels (beg window)
+  "Return the pixel width of the whitespace indenting the line at BEG.
+This is indentation in the buffer text, such as that of a table inside
+a list item.  `org-indent-mode' indentation is a line prefix instead and
+is measured by `org-table-widget--prefix-property-width'."
+  (save-excursion
+    (goto-char beg)
+    (let ((end (progn (skip-chars-forward " \t") (point))))
+      (if (= end beg)
+          0
+        (let ((ws (buffer-substring-no-properties beg end))
+              (line-prefix (org-table-widget--prefix-string beg 'line-prefix)))
+          (if (and line-prefix (string-search "\t" ws))
+              ;; Tab stops count from column 0 including `line-prefix'.
+              (max 0 (- (org-table-widget--measure-string
+                         (concat line-prefix ws) window)
+                        (org-table-widget--measure-string
+                         line-prefix window)))
+            (org-table-widget--measure-string ws window)))))))
 
 (defun org-table-widget--reserves-continuation-p (window)
   "Return non-nil when WINDOW keeps its last column for a continuation glyph.
@@ -986,6 +1010,30 @@ above them."
                     (setq first nil))))
               (nreverse rows)))))
 
+(defun org-table-widget--indent-spacer (indent window)
+  "Return an INDENT-pixel prefix string for overlay `before-string' lines.
+Leading with plain `fixed-pitch' spaces rather than a `display' space
+spec keeps Emacs from dropping `line-prefix' (such as `org-indent-mode')
+on a row that sits at `window-start'."
+  (when (> (or indent 0) 0)
+    (let* ((space-pixels (max 1 (org-table-widget--char-pixel-width window)))
+           (spaces (/ indent space-pixels))
+           (remainder (% indent space-pixels))
+           (spacer (concat (make-string spaces ?\s)
+                           (org-table-widget--pixel-space remainder))))
+      (add-text-properties 0 (length spacer)
+                           '(org-table-widget-spacing t) spacer)
+      (add-face-text-property 0 (length spacer) 'fixed-pitch nil spacer)
+      spacer)))
+
+(defun org-table-widget--indent-string (string spacer)
+  "Prefix every line of STRING with SPACER, or return STRING if nil."
+  (if spacer
+      (mapconcat (lambda (line) (concat spacer line))
+                 (split-string string "\n")
+                 "\n")
+    string))
+
 (defun org-table-widget--display-table (beg end window width)
   "Cover the table between BEG and END with a widget for WINDOW at WIDTH.
 Each row of the widget is displayed by its own overlay, over the source
@@ -997,9 +1045,18 @@ lines it was drawn from.  Return the overlay of the first row."
       (setq org-table-widget--render-cache (make-hash-table :test 'eql)))
     (let* ((column-pixels (max 1 (or (ignore-errors (window-font-width window))
                                      (frame-char-width (window-frame window)))))
-           (prefix (org-table-widget--prefix-width beg window))
-           ;; Line prefixes, line numbers and a reserved continuation
-           ;; column narrow the space the table's lines can use.
+           (line-prefix (org-table-widget--prefix-property-width
+                         beg 'line-prefix window))
+           (wrap-prefix (org-table-widget--prefix-property-width
+                         beg 'wrap-prefix window))
+           (indent (org-table-widget--indent-pixels beg window))
+           ;; Every widget line uses `line-prefix' plus the source-indent
+           ;; spacer; `wrap-prefix' (which under `org-indent-mode' already
+           ;; includes the source indentation) applies only if a line wraps.
+           (prefix (max (+ line-prefix indent) wrap-prefix))
+           ;; Line prefixes, source indentation, line numbers and a
+           ;; reserved continuation column narrow the space the table's
+           ;; lines can use.
            (inset (+ prefix
                      (org-table-widget--line-number-width window)
                      (if (org-table-widget--reserves-continuation-p window)
@@ -1041,11 +1098,12 @@ lines it was drawn from.  Return the overlay of the first row."
                                      (setq line (car row))
                                      (point))
                                    rows))))
+               (spacer (org-table-widget--indent-spacer indent window))
                (segments (list nil))
                overlays)
           (widget-put widget :window window)
           ;; Measured here: the header line cannot measure while redisplay runs.
-          (widget-put widget :sticky-indent prefix)
+          (widget-put widget :sticky-indent (+ line-prefix indent))
           (while rows
             (let* ((start (pop starts))
                    (row-end (or (car starts) end))
@@ -1053,7 +1111,9 @@ lines it was drawn from.  Return the overlay of the first row."
               (overlay-put overlay 'org-table-widget widget)
               (overlay-put overlay 'org-table-widget-segments segments)
               ;; Unlike replacement strings, before-strings honor pixel spaces.
-              (overlay-put overlay 'before-string (cdr (pop rows)))
+              (overlay-put overlay 'before-string
+                           (org-table-widget--indent-string (cdr (pop rows))
+                                                            spacer))
               ;; Point cannot rest where an empty replacement starts, so the
               ;; row's final newline, or a space, replaces the source.  Each
               ;; row gets a string of its own: redisplay extends a replacement
