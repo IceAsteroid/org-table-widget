@@ -1107,6 +1107,126 @@
             (org-table-widget--display-table beg end (selected-window) 80)
             (should (equal (car seen) '(80 800)))))))))
 
+(ert-deftest org-table-widget-indent-pixels-measure-leading-whitespace ()
+  (org-table-widget-tests--with-org "  | a | b |\n  | c | d |\n"
+    (org-table-widget-tests--with-pixel-mocks
+      (should (= 20 (org-table-widget--indent-pixels
+                     (point-min) (selected-window))))))
+  (org-table-widget-tests--with-org "| a | b |\n"
+    (org-table-widget-tests--with-pixel-mocks
+      (should (= 0 (org-table-widget--indent-pixels
+                    (point-min) (selected-window))))))
+  ;; Tab stops count from column 0 including `line-prefix', so a tab
+  ;; following a 2-column prefix with tab-width 4 advances only 2 columns.
+  (org-table-widget-tests--with-org "\t| a | b |\n"
+    (put-text-property (point-min) (point-max) 'line-prefix "  ")
+    (cl-letf (((symbol-function 'org-table-widget--measure-string)
+               (lambda (string _window)
+                 (pcase string
+                   ("  " 20)
+                   ("  \t" 40)
+                   (_ (error "Unexpected measured string: %S" string))))))
+      (should (= 20 (org-table-widget--indent-pixels
+                     (point-min) (selected-window)))))))
+
+(ert-deftest org-table-widget-indent-reduces-layout-budget ()
+  (require 'textui)
+  (org-table-widget-tests--with-org "  | a | b |\n  | c | d |\n"
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (let ((beg (point-min)) (end (point-max)) seen)
+        (org-table-widget-tests--with-pixel-mocks
+          (cl-letf (((symbol-function 'window-font-width) (lambda (&rest _) 10))
+                    ((symbol-function 'org-table-widget--reserves-continuation-p)
+                     #'ignore)
+                    ((symbol-function 'font-lock-ensure) #'ignore)
+                    ((symbol-function 'textui-layout-widget)
+                     (lambda (widget width)
+                       (push (list width (widget-get widget :pixel-budget)) seen)
+                       "rendered")))
+            (org-table-widget--display-table beg end (selected-window) 80)
+            (should (equal (car seen) '(78 780)))
+            ;; Under `org-indent-mode', `wrap-prefix' already includes the
+            ;; source indentation on top of `line-prefix'; do not count the
+            ;; source indentation twice.
+            (put-text-property beg end 'line-prefix "  ")
+            (put-text-property beg end 'wrap-prefix "    ")
+            (org-table-widget--display-table beg end (selected-window) 80)
+            (should (equal (car seen) '(76 760)))))))))
+
+(ert-deftest org-table-widget-indent-pads-every-rendered-line ()
+  (require 'textui)
+  (org-table-widget-tests--with-org "  | a | b |\n  | c | d |\n"
+    (org-table-widget-tests--with-pixel-mocks
+      (let* ((overlay (org-table-widget--display-table
+                       (point-min) (point-max) (selected-window) 80))
+             (first (overlay-get overlay 'before-string))
+             (all (mapconcat (lambda (segment)
+                               (overlay-get segment 'before-string))
+                             (org-table-widget--segments overlay)
+                             "\n")))
+        (dolist (line (split-string all "\n"))
+          ;; Plain `fixed-pitch' spaces at index 0 (no `display' spec)
+          ;; keep `line-prefix' intact when a row sits at `window-start'.
+          (should (string-prefix-p "  " line))
+          (should-not (get-text-property 0 'display line))
+          (should (get-text-property 0 'org-table-widget-spacing line))
+          (should (get-text-property 1 'org-table-widget-spacing line)))
+        ;; The cursor sits on the border, not on the leading spaces.
+        (should (get-text-property 2 'cursor first))
+        (should-not (get-text-property 0 'cursor first))
+        (should-not (get-text-property 1 'cursor first)))
+      ;; Non-multiple pixel indents lead with plain space(s) and pad only
+      ;; the sub-space remainder with a display space.
+      (let ((spacer (org-table-widget--indent-spacer 15 (selected-window))))
+        (should (= (length spacer) 2))
+        (should (eq (aref spacer 0) ?\s))
+        (should-not (get-text-property 0 'display spacer))
+        (should (equal (get-text-property 1 'display spacer)
+                       '(space :width (5))))))))
+
+(ert-deftest org-table-widget-indent-keeps-one-overlay-per-row ()
+  (require 'textui)
+  (org-table-widget-tests--with-org "  | a | b |\n  | c | d |\n  | e | f |\n"
+    (org-table-widget-tests--with-pixel-mocks
+      (let ((overlay (org-table-widget--display-table
+                      (point-min) (point-max) (selected-window) 80)))
+        (should (= 3 (length (org-table-widget--segments overlay))))))))
+
+(ert-deftest org-table-widget-indent-applies-to-sticky-header ()
+  (require 'textui)
+  (require 'org-indent)
+  (org-table-widget-tests--with-org "  | A | B |\n  |---+---|\n  | 1 | 2 |\n"
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (org-table-widget-tests--with-pixel-mocks
+        (let* ((overlay (org-table-widget--display-table
+                         (point-min) (point-max) (selected-window) 80))
+               (widget (overlay-get overlay 'org-table-widget))
+               (header (widget-get widget :sticky-header)))
+          (should header)
+          ;; The header string itself carries no spacer; `:sticky-indent'
+          ;; aligns it cleanly using the header-line face.
+          (should-not (get-text-property 0 'org-table-widget-spacing header))
+          (should (equal (substring-no-properties header) "│ A │ B │"))
+          (should (equal 20 (widget-get widget :sticky-indent)))))))
+  ;; Combined with `org-indent-mode', `:sticky-indent' is line-prefix plus
+  ;; source indent, not wrap-prefix plus source indent.
+  (org-table-widget-tests--with-org
+      "* H\n- item\n  | A | B |\n  |---+---|\n  | 1 | 2 |\n"
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (org-indent-mode 1)
+      (org-indent-add-properties (point-min) (point-max))
+      (org-table-widget-tests--with-pixel-mocks
+        (let* ((table (car (org-table-widget--tables)))
+               (overlay (org-table-widget--display-table
+                         (car table) (cdr table) (selected-window) 80))
+               (widget (overlay-get overlay 'org-table-widget))
+               (header (widget-get widget :sticky-header)))
+          (should (equal (substring-no-properties header) "│ A │ B │"))
+          (should (equal 40 (widget-get widget :sticky-indent))))))))
+
 (ert-deftest org-table-widget-continuation-column-reduces-layout-budget ()
   (skip-unless (boundp 'overflow-newline-into-fringe))
   (require 'textui)
