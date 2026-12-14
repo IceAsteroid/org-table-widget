@@ -1257,6 +1257,14 @@ this hook with the buffer widened."
     (with-current-buffer buffer
       (org-table-widget--schedule-relayout))))
 
+(defun org-table-widget--indent-toggled ()
+  "Lay the widgets out again after `org-indent-mode' was turned off.
+Its line prefixes are gone, but the widgets and the sticky header are
+still inset by them.  Turning the mode on is handled by
+`org-table-widget--indent-initialized', once the prefixes exist."
+  (unless (bound-and-true-p org-indent-mode)
+    (org-table-widget--schedule-relayout)))
+
 (defun org-table-widget--pre-command ()
   "Record point so the direction of motion onto a widget can be recognized."
   (set-marker org-table-widget--previous-point (point)))
@@ -1427,6 +1435,8 @@ source, which is laid out again when point leaves it."
                   #'org-table-widget--update-sticky-header nil t)
         (add-hook 'org-indent-post-buffer-init-functions
                   #'org-table-widget--indent-initialized nil t)
+        (add-hook 'org-indent-mode-hook
+                  #'org-table-widget--indent-toggled nil t)
         (org-table-widget-refresh))
     (remove-hook 'change-major-mode-hook
                  #'org-table-widget--before-major-mode-change t)
@@ -1447,6 +1457,7 @@ source, which is laid out again when point leaves it."
                  #'org-table-widget--update-sticky-header t)
     (remove-hook 'org-indent-post-buffer-init-functions
                  #'org-table-widget--indent-initialized t)
+    (remove-hook 'org-indent-mode-hook #'org-table-widget--indent-toggled t)
     (org-table-widget--cancel-relayout)
     (org-table-widget--clear)
     (org-table-widget--update-sticky-header)))

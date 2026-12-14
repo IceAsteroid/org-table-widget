@@ -1302,6 +1302,24 @@
 
 ;;;; Sticky header
 
+(ert-deftest org-table-widget-relayout-after-org-indent-off ()
+  "Turning `org-indent-mode' off lays the tables out without its prefixes."
+  (require 'org-indent)
+  (org-table-widget-tests--with-org "* H\n| A | B |\n|---+---|\n| 1 | 2 |\n"
+    (let (scheduled)
+      (cl-letf (((symbol-function 'org-table-widget--schedule-relayout)
+                 (lambda () (setq scheduled t))))
+        (org-indent-mode 1)
+        (org-table-widget-mode 1)
+        (setq scheduled nil)
+        (org-indent-mode -1)
+        (should scheduled)
+        (org-table-widget-mode -1)
+        (setq scheduled nil)
+        (org-indent-mode 1)
+        (org-indent-mode -1)
+        (should-not scheduled)))))
+
 (ert-deftest org-table-widget-sticky-header-string ()
   (require 'textui)
   (org-table-widget-tests--with-org

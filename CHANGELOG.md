@@ -17,6 +17,9 @@
 
 ### Fixes
 
+- Lay tables out again when `org-indent-mode` is turned off. The tables and
+  the sticky header kept the inset of the removed line prefixes, so the header
+  no longer lined up with the columns (#13).
 - Line rows up under `visual-wrap-prefix-mode` on Emacs 31. The mode gives a
   row's fill prefix, such as `| *` before an emphasized first cell, a
   `min-width` display spec. The cell kept it and measured wider than it is
